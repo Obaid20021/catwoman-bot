@@ -4,7 +4,7 @@ const config = require('./config');
 const { getSentiment } = require('./db');
 
 const conversationHistory = new Map();
-const HISTORY_LIMIT = 12;
+const HISTORY_LIMIT = 20;
 
 function getModel() {
   return (process.env.GROQ_MODEL || config.GROQ_MODEL || 'llama-3.3-70b-versatile').trim();
@@ -15,54 +15,71 @@ function getHistory(userId) {
   return conversationHistory.get(userId);
 }
 
+// وصف الشخص اللي يكلمها الآن (الاسم + الوصف + حالة العلاقة)
 async function resolveIdentity(userId) {
-  if (userId === config.OWNER_ID) {
-    const sentiment = await getSentiment(userId);
-    if (sentiment > 0) return 'بروس واين، منافسها الرئيسي. علاقتهما دافئة الآن مع جذب خفي.';
-    if (sentiment < 0) return 'بروس واين، منافسها الرئيسي. علاقتهما باردة الآن.';
-    return 'بروس واين، منافسها الرئيسي. علاقتهما معقدة: منافسة + جذب خفي.';
-  }
   const known = config.KNOWN_MEMBERS ? config.KNOWN_MEMBERS[userId] : null;
-  if (known) {
-    const sentiment = await getSentiment(userId);
-    if (sentiment > 0) return `علاقتهما إيجابية الآن - ${known.name}`;
-    if (sentiment < 0) return `علاقتهما سلبية الآن - ${known.name}`;
-    return `علاقتهما محايدة - ${known.name}`;
-  }
-  return 'عضو عادي غير معروف لها من قبل.';
+  if (!known) return 'عضو عادي غير معروف لها من قبل.';
+
+  const sentiment = await getSentiment(userId);
+  let mood = '';
+  if (sentiment > 0) mood = 'علاقتكما دافئة الآن.';
+  else if (sentiment < 0) mood = 'علاقتكما باردة الآن.';
+
+  return `${known.name}. ${known.tone} ${mood}`.trim();
 }
 
 function cleanReply(raw) {
-  let reply = raw.trim();
+  let reply = (raw || '').trim();
   reply = reply.replace(/^\[[^\]]+\]\s*:\s*/gm, '').trim();
-  reply = reply.replace(/^(\*|catwoman)\s*:\s*/i, '').trim();
+  reply = reply.replace(/^(\*|catwoman|سيلينا)\s*:\s*/i, '').trim();
   reply = reply.replace(/[一-鿿぀-ヿ가-힯]/g, '');
   reply = reply.replace(/[\u{1F300}-\u{1Faff}\u{2700}-\u{27BF}\u{2600}-\u{26FF}\u{2300}-\u{23FF}\u{FE0F}]/gu, '');
 
-  if (reply.length > 300) {
-    const cut = reply.slice(0, 300);
+  // حد أمان فقط، الطول الأساسي يتحدد من البرومبت
+  if (reply.length > 600) {
+    const cut = reply.slice(0, 600);
     const lastDot = Math.max(
       cut.lastIndexOf('.'),
       cut.lastIndexOf('!'),
       cut.lastIndexOf('?'),
       cut.lastIndexOf('؟')
     );
-    reply = lastDot > 150 ? cut.slice(0, lastDot + 1) : cut + '...';
+    reply = lastDot > 200 ? cut.slice(0, lastDot + 1) : cut + '...';
   }
-  return reply;
+  return reply.trim();
 }
 
-async function generateResponse(userId, userMessage) {
+/**
+ * @param {string} userId      آيدي المتكلم
+ * @param {string} userMessage نص الرسالة (المنشن مستبدل بالأسماء)
+ * @param {object} opts
+ *   username     اسم المتكلم للعرض
+ *   mentioned    [{name, tone}] أعضاء معروفون مذكورون في الرسالة
+ *   replyContext نص الرسالة التي يرد عليها المتكلم (إن وجدت)
+ */
+async function generateResponse(userId, userMessage, opts = {}) {
+  const { username, mentioned = [], replyContext } = opts;
   const history = getHistory(userId);
   const identityContext = await resolveIdentity(userId);
 
+  let systemContent = `${CAT_PERSONA}\n\nالشخص الذي يكلمك الآن:\n${identityContext}`;
+
+  if (mentioned.length) {
+    systemContent +=
+      '\n\nأشخاص مذكورون في الرسالة (أعضاء حقيقيون في هذا السيرفر، وليسوا شخصيات باتمان. تحدثي عنهم حسب هذا الوصف فقط):\n' +
+      mentioned.map((m) => `- ${m.name}: ${m.tone}`).join('\n');
+  }
+
+  if (replyContext) {
+    systemContent += `\n\nهو يرد على هذه الرسالة:\n"${replyContext}"`;
+  }
+
+  const labeledMessage = username ? `${username}: ${userMessage}` : userMessage;
+
   const messages = [
-    {
-      role: 'system',
-      content: `${CAT_PERSONA}\n\nمعلومات عن المستخدم الحاضر:\n${identityContext}`
-    },
+    { role: 'system', content: systemContent },
     ...history,
-    { role: 'user', content: userMessage }
+    { role: 'user', content: labeledMessage }
   ];
 
   try {
@@ -70,13 +87,13 @@ async function generateResponse(userId, userMessage) {
       'https://api.groq.com/openai/v1/chat/completions',
       {
         model: getModel(),
-        messages: messages,
-        temperature: 0.75,
-        max_tokens: 400
+        messages,
+        temperature: 0.8,
+        max_tokens: 250
       },
       {
         headers: {
-          'Authorization': `Bearer ${config.GROQ_API_KEY}`,
+          Authorization: `Bearer ${config.GROQ_API_KEY}`,
           'Content-Type': 'application/json'
         }
       }
@@ -85,7 +102,7 @@ async function generateResponse(userId, userMessage) {
     const rawReply = response.data.choices[0].message.content;
     const cleaned = cleanReply(rawReply);
 
-    history.push({ role: 'user', content: userMessage });
+    history.push({ role: 'user', content: labeledMessage });
     history.push({ role: 'assistant', content: cleaned });
 
     if (history.length > HISTORY_LIMIT) {
