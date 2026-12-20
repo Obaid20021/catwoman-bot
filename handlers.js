@@ -1,6 +1,9 @@
 const { generateResponse } = require('./groq');
 const config = require('./config');
 
+// الأسماء اللي ترد عليها لما تنكتب في الرسالة (أضف أو احذف حسب رغبتك)
+const BOT_NAMES = ['سيلينا', 'سلينا', 'كات وومن', 'كاتومن', 'catwoman', 'selina'];
+
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -18,7 +21,7 @@ function memberKeys(m) {
 function containsKey(text, key) {
   const re = new RegExp(
     `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
-    'u'
+    'ui'
   );
   return re.test(text);
 }
@@ -79,8 +82,9 @@ async function handleMessage(message) {
 
   const isMentioned = message.mentions.has(message.client.user);
   const isDM = !message.guild;
+  const calledByName = BOT_NAMES.some((n) => containsKey(message.content, n));
 
-  if (!isMentioned && !isDM) return;
+  if (!isMentioned && !isDM && !calledByName) return;
 
   try {
     await message.channel.sendTyping();
@@ -91,7 +95,7 @@ async function handleMessage(message) {
       .trim();
 
     if (!userMessage) {
-      userMessage = 'مرحباً سيلينا...';
+      userMessage = '(ناداكِ دون أن يكتب شيئاً)';
     }
 
     const { text, mentioned } = findMentioned(message, userMessage);
