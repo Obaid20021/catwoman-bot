@@ -1,10 +1,82 @@
 const { generateResponse } = require('./groq');
-const { updateSentiment } = require('./db');
+const config = require('./config');
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// الكلمات اللي تدل على العضو: الاسم الكامل + آخر كلمة + aliases (اختياري في config)
+function memberKeys(m) {
+  const keys = new Set([m.name]);
+  const last = m.name.split(' ').pop();
+  if (last && last.length >= 3) keys.add(last);
+  (m.aliases || []).forEach((a) => keys.add(a));
+  return [...keys].sort((a, b) => b.length - a.length);
+}
+
+// يطابق الكلمة كاملة مع السماح ببادئة حرف واحد مثل "و" أو "ل"
+function containsKey(text, key) {
+  const re = new RegExp(
+    `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
+    'u'
+  );
+  return re.test(text);
+}
+
+// يستبدل المنشن بالأسماء، ويكتشف الأعضاء المعروفين المذكورين
+function findMentioned(message, text) {
+  const found = new Map();
+  const authorId = message.author.id;
+
+  for (const [id, user] of message.mentions.users) {
+    if (id === message.client.user.id) continue;
+    const m = config.KNOWN_MEMBERS?.[id];
+    const name = m?.name || user.displayName || user.username;
+    text = text.replaceAll(`<@${id}>`, name).replaceAll(`<@!${id}>`, name);
+    if (m && id !== authorId) found.set(id, { id, ...m });
+  }
+
+  for (const [id, m] of Object.entries(config.KNOWN_MEMBERS || {})) {
+    if (id === authorId || found.has(id)) continue;
+    if (memberKeys(m).some((k) => containsKey(text, k))) {
+      found.set(id, { id, ...m });
+    }
+  }
+
+  return { text, mentioned: [...found.values()] };
+}
+
+// يحوّل اسم العضو في رد البوت إلى منشن حقيقي (مرة واحدة لكل عضو)
+function addMentions(reply, mentioned) {
+  let out = reply;
+  const ids = [];
+  for (const m of mentioned) {
+    for (const key of memberKeys(m)) {
+      if (out.includes(key)) {
+        out = out.replace(key, `<@${m.id}>`);
+        ids.push(m.id);
+        break;
+      }
+    }
+  }
+  return { out, ids };
+}
+
+async function getReplyContext(message) {
+  if (!message.reference?.messageId) return null;
+  try {
+    const ref = await message.fetchReference();
+    const who = ref.author.id === message.client.user.id ? 'سيلينا' : (ref.member?.displayName || ref.author.username);
+    const content = ref.content?.trim();
+    return content ? `${who}: ${content}`.slice(0, 400) : null;
+  } catch {
+    return null;
+  }
+}
 
 async function handleMessage(message) {
   if (message.author.bot) return;
 
-  // إذا تم الإشارة إلى البوت أو إرسال رسالة في الخاص (DM)
   const isMentioned = message.mentions.has(message.client.user);
   const isDM = !message.guild;
 
@@ -13,17 +85,31 @@ async function handleMessage(message) {
   try {
     await message.channel.sendTyping();
 
-    // إزالة منشن البوت من نص الرسالة للحصول على المحتوى الصافي
+    // إزالة منشن البوت من النص
     let userMessage = message.content
-      .replace(new RegExp(`<@!?>${message.client.user.id}`, 'g'), '')
+      .replace(new RegExp(`<@!?${message.client.user.id}>`, 'g'), '')
       .trim();
 
     if (!userMessage) {
       userMessage = 'مرحباً سيلينا...';
     }
 
-    const reply = await generateResponse(message.author.id, userMessage);
-    await message.reply(reply);
+    const { text, mentioned } = findMentioned(message, userMessage);
+    const replyContext = await getReplyContext(message);
+    const username = message.member?.displayName || message.author.username;
+
+    const reply = await generateResponse(message.author.id, text, {
+      username,
+      mentioned,
+      replyContext
+    });
+
+    const { out, ids } = addMentions(reply || '...', mentioned);
+
+    await message.reply({
+      content: out.slice(0, 1990),
+      allowedMentions: { users: ids, repliedUser: false }
+    });
   } catch (error) {
     console.error('Error handling message:', error);
   }
