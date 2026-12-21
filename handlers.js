@@ -2,7 +2,9 @@ const { generateResponse } = require('./groq');
 const config = require('./config');
 
 // الأسماء اللي ترد عليها لما تنكتب في الرسالة (أضف أو احذف حسب رغبتك)
-const BOT_NAMES = ['سيلينا', 'سلينا', 'كات وومن', 'كاتومن', 'catwoman', 'selina'];
+const BOT_NAMES = ['سيلينا', 'سلينا', 'كات', 'كات وومن', 'كاتومن', 'catwoman', 'selina'];
+
+console.log('handlers v2 loaded');
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
