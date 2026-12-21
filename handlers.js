@@ -1,4 +1,4 @@
-const { generateResponse } = require('./groq');
+const { generateResponse } = require('./gemini');
 const config = require('./config');
 
 // الأسماء اللي ترد عليها لما تنكتب في الرسالة (أضف أو احذف حسب رغبتك)
