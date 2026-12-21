@@ -18,10 +18,8 @@ function getFallbackModels() {
     .filter(Boolean);
 
   const primary = getModel();
-  // أضف بدائل افتراضية إذا لم تُحدّد يدوياً
-  const defaults = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-  const merged = [...new Set([primary, ...list, ...defaults])];
-  return merged;
+  const defaults = ['gemini-3.5-flash-lite'];
+  return [...new Set([primary, ...list, ...defaults])];
 }
 
 function getApiKey() {
@@ -91,7 +89,7 @@ async function callGeminiWithRetry(model, payload, apiKey, retriesPerModel = 2) 
 
   for (let attempt = 0; attempt <= retriesPerModel; attempt++) {
     try {
-      const response = await axios.post(
+      return await axios.post(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         payload,
         {
@@ -102,13 +100,12 @@ async function callGeminiWithRetry(model, payload, apiKey, retriesPerModel = 2) 
           timeout: 30000
         }
       );
-      return response;
     } catch (error) {
       lastError = error;
       if (!isRetryableError(error) || attempt === retriesPerModel) {
         throw error;
       }
-      const delayMs = 1500 * Math.pow(2, attempt); // 1.5s, 3s
+      const delayMs = 1500 * Math.pow(2, attempt);
       console.warn(`Gemini ${model} retry ${attempt + 1}/${retriesPerModel} after ${delayMs}ms...`);
       await sleep(delayMs);
     }
@@ -183,8 +180,8 @@ async function generateResponse(userId, userMessage, opts = {}) {
       return cleaned;
     } catch (error) {
       console.error(`Gemini API Error (${model}):`, error?.response?.data || error.message);
-      if (!isRetryableError(error)) {
-        break; // أخطاء مثل 400/401/403 لا تستفيد من تبديل الموديل
+      if (!isRetryableError(error) && error?.response?.status !== 404) {
+        break;
       }
     }
   }
