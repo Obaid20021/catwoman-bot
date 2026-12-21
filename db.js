@@ -1,41 +1,41 @@
-const sqlite3 = require('sqlite3').verbose();
+const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 
 const dbPath = path.resolve(__dirname, 'catwoman.db');
-const db = new sqlite3.Database(dbPath);
+const db = new DatabaseSync(dbPath);
 
-db.serialize(() => {
-  db.run(`
-    CREATE TABLE IF NOT EXISTS sentiments (
-      user_id TEXT PRIMARY KEY,
-      score INTEGER DEFAULT 0,
-      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-});
+db.exec(`
+  CREATE TABLE IF NOT EXISTS sentiments (
+    user_id TEXT PRIMARY KEY,
+    score INTEGER DEFAULT 0,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )
+`);
 
-function getSentiment(userId) {
-  return new Promise((resolve) => {
-    db.get('SELECT score FROM sentiments WHERE user_id = ?', [userId], (err, row) => {
-      if (err || !row) return resolve(0);
-      resolve(row.score);
-    });
-  });
+async function getSentiment(userId) {
+  try {
+    const row = db.prepare('SELECT score FROM sentiments WHERE user_id = ?').get(userId);
+    return row ? row.score : 0;
+  } catch (err) {
+    console.error('getSentiment error:', err.message);
+    return 0;
+  }
 }
 
-function updateSentiment(userId, delta) {
-  return new Promise((resolve) => {
-    getSentiment(userId).then((current) => {
-      const newScore = current + delta;
-      db.run(
-        `INSERT INTO sentiments (user_id, score, updated_at)
-         VALUES (?, ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(user_id) DO UPDATE SET score = ?, updated_at = CURRENT_TIMESTAMP`,
-        [userId, newScore, newScore],
-        (err) => resolve(newScore)
-      );
-    });
-  });
+async function updateSentiment(userId, delta) {
+  try {
+    const current = await getSentiment(userId);
+    const newScore = current + delta;
+    db.prepare(
+      `INSERT INTO sentiments (user_id, score, updated_at)
+       VALUES (?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(user_id) DO UPDATE SET score = ?, updated_at = CURRENT_TIMESTAMP`
+    ).run(userId, newScore, newScore);
+    return newScore;
+  } catch (err) {
+    console.error('updateSentiment error:', err.message);
+    return 0;
+  }
 }
 
 module.exports = {
