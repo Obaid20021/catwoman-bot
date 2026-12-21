@@ -113,7 +113,7 @@ async function handleMessage(message) {
     const { out, ids } = addMentions(reply || '...', mentioned);
 
     await message.reply({
-      content: out.slice(0, 1990),
+      content: ('\u200F' + out).slice(0, 1990),
       allowedMentions: { users: ids, repliedUser: false }
     });
   } catch (error) {
