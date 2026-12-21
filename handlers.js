@@ -16,13 +16,16 @@ function memberKeys(m) {
   const last = m.name.split(' ').pop();
   if (last && last.length >= 3) keys.add(last);
   (m.aliases || []).forEach((a) => keys.add(a));
-  return [...keys].sort((a, b) => b.length - a.length);
+  return [...keys]
+    .map((k) => k.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
 }
 
-// يطابق الكلمة كاملة مع السماح ببادئة حرف واحد مثل "و" أو "ل"
+// يطابق الكلمة كاملة مع السماح ببادئة حرف واحد مثل "و" أو "ل" أو "ال"
 function containsKey(text, key) {
   const re = new RegExp(
-    `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
+    `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل|ال)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
     'ui'
   );
   return re.test(text);
@@ -51,27 +54,46 @@ function findMentioned(message, text) {
   return { text, mentioned: [...found.values()] };
 }
 
-// يحوّل اسم العضو في رد البوت إلى منشن حقيقي (مرة واحدة لكل عضو)
+// يحوّل اسم العضو في رد البوت إلى منشن حقيقي (مرة واحدة لكل عضو، مع مراعاة الـ و/ال)
 function addMentions(reply, mentioned) {
-  let out = reply;
+  let out = reply || '';
   const ids = [];
+
   for (const m of mentioned) {
+    if (!m?.id) continue;
+    let replaced = false;
+
     for (const key of memberKeys(m)) {
-      if (out.includes(key)) {
-        out = out.replace(key, `<@${m.id}>`);
+      const re = new RegExp(
+        `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل|ال)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
+        'ui'
+      );
+      if (re.test(out)) {
+        out = out.replace(re, (_, prefix) => `${prefix}<@${m.id}>`);
         ids.push(m.id);
+        replaced = true;
         break;
       }
     }
+
+    // إذا تكلم البوت عن العضو بدون كتابة اسمه المطابق، أضف منشنه في النهاية
+    if (!replaced) {
+      out = `${out.trim()} <@${m.id}>`.trim();
+      ids.push(m.id);
+    }
   }
-  return { out, ids };
+
+  return { out, ids: [...new Set(ids)] };
 }
 
 async function getReplyContext(message) {
   if (!message.reference?.messageId) return null;
   try {
     const ref = await message.fetchReference();
-    const who = ref.author.id === message.client.user.id ? 'سيلينا' : (ref.member?.displayName || ref.author.username);
+    const who =
+      ref.author.id === message.client.user.id
+        ? 'سيلينا'
+        : ref.member?.displayName || ref.author.username;
     const content = ref.content?.trim();
     return content ? `${who}: ${content}`.slice(0, 400) : null;
   } catch {
@@ -91,7 +113,6 @@ async function handleMessage(message) {
   try {
     await message.channel.sendTyping();
 
-    // إزالة منشن البوت من النص
     let userMessage = message.content
       .replace(new RegExp(`<@!?${message.client.user.id}>`, 'g'), '')
       .trim();
