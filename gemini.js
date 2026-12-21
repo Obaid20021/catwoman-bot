@@ -10,6 +10,20 @@ function getModel() {
   return (process.env.GEMINI_MODEL || config.GEMINI_MODEL || 'gemini-3.8-flash').trim();
 }
 
+function getFallbackModels() {
+  const raw = process.env.GEMINI_FALLBACK_MODELS || config.GEMINI_FALLBACK_MODELS || '';
+  const list = raw
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+
+  const primary = getModel();
+  // أضف بدائل افتراضية إذا لم تُحدّد يدوياً
+  const defaults = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const merged = [...new Set([primary, ...list, ...defaults])];
+  return merged;
+}
+
 function getApiKey() {
   return process.env.GEMINI_API_KEY || config.GEMINI_API_KEY;
 }
@@ -51,6 +65,58 @@ function cleanReply(raw) {
   return reply.trim();
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableError(error) {
+  const status = error?.response?.status;
+  const apiStatus = error?.response?.data?.error?.status;
+  const code = error?.code;
+
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 500 ||
+    apiStatus === 'UNAVAILABLE' ||
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
+    code === 'ECONNABORTED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET'
+  );
+}
+
+async function callGeminiWithRetry(model, payload, apiKey, retriesPerModel = 2) {
+  let lastError;
+
+  for (let attempt = 0; attempt <= retriesPerModel; attempt++) {
+    try {
+      const response = await axios.post(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        payload,
+        {
+          headers: {
+            'x-goog-api-key': apiKey,
+            'Content-Type': 'application/json'
+          },
+          timeout: 30000
+        }
+      );
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableError(error) || attempt === retriesPerModel) {
+        throw error;
+      }
+      const delayMs = 1500 * Math.pow(2, attempt); // 1.5s, 3s
+      console.warn(`Gemini ${model} retry ${attempt + 1}/${retriesPerModel} after ${delayMs}ms...`);
+      await sleep(delayMs);
+    }
+  }
+
+  throw lastError;
+}
+
 /**
  * @param {string} userId      آيدي المتكلم
  * @param {string} userMessage نص الرسالة (المنشن مستبدل بالأسماء)
@@ -75,7 +141,6 @@ async function generateResponse(userId, userMessage, opts = {}) {
 
   const labeledMessage = username ? `${username}: ${userMessage}` : userMessage;
 
-  // Gemini يستخدم الأدوار user و model
   const contents = [
     ...history.map((h) => ({
       role: h.role === 'assistant' ? 'model' : 'user',
@@ -84,47 +149,47 @@ async function generateResponse(userId, userMessage, opts = {}) {
     { role: 'user', parts: [{ text: labeledMessage }] }
   ];
 
-  try {
-    const response = await axios.post(
-      `https://generativelanguage.googleapis.com/v1beta/models/${getModel()}:generateContent`,
-      {
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents,
-        generationConfig: {
-          temperature: 0.8,
-          maxOutputTokens: 800
-        }
-      },
-      {
-        headers: {
-          'x-goog-api-key': getApiKey(),
-          'Content-Type': 'application/json'
-        },
-        timeout: 30000
+  const payload = {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents,
+    generationConfig: {
+      temperature: 0.8,
+      maxOutputTokens: 800
+    }
+  };
+
+  const apiKey = getApiKey();
+  const models = getFallbackModels();
+
+  for (const model of models) {
+    try {
+      const response = await callGeminiWithRetry(model, payload, apiKey, 2);
+      const parts = response.data?.candidates?.[0]?.content?.parts || [];
+      const rawReply = parts.map((p) => p.text || '').join('');
+      const cleaned = cleanReply(rawReply);
+
+      if (!cleaned) {
+        console.error(`Gemini (${model}) returned empty reply:`, JSON.stringify(response.data).slice(0, 500));
+        continue;
       }
-    );
 
-    const parts = response.data?.candidates?.[0]?.content?.parts || [];
-    const rawReply = parts.map((p) => p.text || '').join('');
-    const cleaned = cleanReply(rawReply);
+      history.push({ role: 'user', content: labeledMessage });
+      history.push({ role: 'assistant', content: cleaned });
 
-    if (!cleaned) {
-      console.error('Gemini returned empty reply:', JSON.stringify(response.data).slice(0, 500));
-      return 'لا أجد ما أقوله الآن. اسألني بطريقة أخرى.';
+      if (history.length > HISTORY_LIMIT) {
+        history.splice(0, history.length - HISTORY_LIMIT);
+      }
+
+      return cleaned;
+    } catch (error) {
+      console.error(`Gemini API Error (${model}):`, error?.response?.data || error.message);
+      if (!isRetryableError(error)) {
+        break; // أخطاء مثل 400/401/403 لا تستفيد من تبديل الموديل
+      }
     }
-
-    history.push({ role: 'user', content: labeledMessage });
-    history.push({ role: 'assistant', content: cleaned });
-
-    if (history.length > HISTORY_LIMIT) {
-      history.splice(0, history.length - HISTORY_LIMIT);
-    }
-
-    return cleaned;
-  } catch (error) {
-    console.error('Gemini API Error:', error?.response?.data || error.message);
-    return 'يبدو أن ظلال غوثام تعطل الاتصال حالياً... سنلتقي لاحقاً.';
   }
+
+  return 'يبدو أن ظلال غوثام تعطل الاتصال حالياً... سنلتقي لاحقاً.';
 }
 
 module.exports = {
@@ -132,5 +197,6 @@ module.exports = {
   getHistory,
   cleanReply,
   resolveIdentity,
-  getModel
+  getModel,
+  getFallbackModels
 };
