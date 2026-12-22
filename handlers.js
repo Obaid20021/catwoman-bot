@@ -1,10 +1,11 @@
 const { generateResponse } = require('./gemini');
 const config = require('./config');
+const { gatherMedia } = require('./media');
 
 // الأسماء اللي ترد عليها لما تنكتب في الرسالة (أضف أو احذف حسب رغبتك)
 const BOT_NAMES = ['سيلينا', 'سلينا', 'كات', 'كات وومن', 'كاتومن', 'catwoman', 'selina'];
 
-console.log('handlers v2 loaded');
+console.log('handlers v4 loaded');
 
 function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -22,13 +23,21 @@ function memberKeys(m) {
     .sort((a, b) => b.length - a.length);
 }
 
-// يطابق الكلمة كاملة مع السماح ببادئة حرف واحد مثل "و" أو "ل" أو "ال"
-function containsKey(text, key) {
-  const re = new RegExp(
-    `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل|ال)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
+// يطابق الكلمة كاملة مع السماح ببادئة مثل "و" أو "ل" أو "ال"
+function keyRegex(key) {
+  return new RegExp(
+    `(^|[^\\p{L}\\p{N}])((?:[وفبلك]|لل|ال)?)${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
     'ui'
   );
-  return re.test(text);
+}
+
+function containsKey(text, key) {
+  return keyRegex(key).test(text);
+}
+
+// الإيموجي المخصص <:name:id> يتحول إلى :name: ليفهمه الموديل
+function simplifyEmojis(text) {
+  return text.replace(/<a?:(\w+):\d+>/g, ':$1:');
 }
 
 // يستبدل المنشن بالأسماء، ويكتشف الأعضاء المعروفين المذكورين
@@ -54,7 +63,7 @@ function findMentioned(message, text) {
   return { text, mentioned: [...found.values()] };
 }
 
-// يحوّل اسم العضو في رد البوت إلى منشن حقيقي (مرة واحدة لكل عضو، مع مراعاة الـ و/ال)
+// يحوّل اسم العضو في رد البوت إلى منشن حقيقي (مرة واحدة لكل عضو)
 function addMentions(reply, mentioned) {
   let out = reply || '';
   const ids = [];
@@ -64,19 +73,20 @@ function addMentions(reply, mentioned) {
     let replaced = false;
 
     for (const key of memberKeys(m)) {
-      const re = new RegExp(
-        `(^|[^\\p{L}\\p{N}])(?:[وفبلك]|لل|ال)?${escapeRegex(key)}(?![\\p{L}\\p{N}])`,
-        'ui'
-      );
+      const re = keyRegex(key);
       if (re.test(out)) {
-        out = out.replace(re, (_, prefix) => `${prefix}<@${m.id}>`);
+        out = out.replace(re, (_, before, prefix) => {
+          // نحتفظ بحرف العطف أو الجر (و، ف، ب، ك، ل) ونحذف "ال" و"لل"
+          const keep = ['و', 'ف', 'ب', 'ك', 'ل'].includes(prefix) ? prefix : '';
+          return `${before}${keep}<@${m.id}>`;
+        });
         ids.push(m.id);
         replaced = true;
         break;
       }
     }
 
-    // إذا تكلم البوت عن العضو بدون كتابة اسمه المطابق، أضف منشنه في النهاية
+    // إذا تكلمت عن العضو بدون كتابة اسمه المطابق، نضيف منشنه في النهاية
     if (!replaced) {
       out = `${out.trim()} <@${m.id}>`.trim();
       ids.push(m.id);
@@ -86,7 +96,8 @@ function addMentions(reply, mentioned) {
   return { out, ids: [...new Set(ids)] };
 }
 
-async function getReplyContext(message) {
+// الرسالة التي يرد عليها المتكلم (نصها + الرسالة نفسها لقراءة صورها)
+async function getReplyInfo(message) {
   if (!message.reference?.messageId) return null;
   try {
     const ref = await message.fetchReference();
@@ -94,8 +105,9 @@ async function getReplyContext(message) {
       ref.author.id === message.client.user.id
         ? 'سيلينا'
         : ref.member?.displayName || ref.author.username;
-    const content = ref.content?.trim();
-    return content ? `${who}: ${content}`.slice(0, 400) : null;
+    let content = simplifyEmojis(ref.content || '').trim();
+    if (!content && (ref.attachments?.size || ref.stickers?.size)) content = '[صورة أو ملصق]';
+    return { ref, text: content ? `${who}: ${content}`.slice(0, 400) : null };
   } catch {
     return null;
   }
@@ -113,22 +125,31 @@ async function handleMessage(message) {
   try {
     await message.channel.sendTyping();
 
-    let userMessage = message.content
-      .replace(new RegExp(`<@!?${message.client.user.id}>`, 'g'), '')
-      .trim();
+    const replyInfo = await getReplyInfo(message);
+    const media = await gatherMedia(message, replyInfo?.ref);
+
+    let userMessage = simplifyEmojis(
+      message.content.replace(new RegExp(`<@!?${message.client.user.id}>`, 'g'), '')
+    ).trim();
+
+    if (media.notes.length) {
+      userMessage = `${userMessage} ${media.notes.join(' ')}`.trim();
+    }
 
     if (!userMessage) {
-      userMessage = '(ناداكِ دون أن يكتب شيئاً)';
+      userMessage = media.images.length
+        ? '(أرسل لكِ هذه الصورة)'
+        : '(ناداكِ دون أن يكتب شيئاً)';
     }
 
     const { text, mentioned } = findMentioned(message, userMessage);
-    const replyContext = await getReplyContext(message);
     const username = message.member?.displayName || message.author.username;
 
     const reply = await generateResponse(message.author.id, text, {
       username,
       mentioned,
-      replyContext
+      replyContext: replyInfo?.text || null,
+      images: media.images
     });
 
     const { out, ids } = addMentions(reply || '...', mentioned);
