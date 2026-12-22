@@ -9,7 +9,7 @@ const KNOWN_MEMBERS = {
   [OWNER_ID]: {
     name: 'بروس واين',
     aliases: ['بروس'],
-    tone: 'حبيبها. تحبه بصدق وتدلله وتغار عليه بخفة، وتناديه "بروس" أو "حبيبي". تمزح معه وتغيظه بدلع، لكنها دافئة وقريبة منه دائماً وليست باردة أبداً.',
+    tone: 'حبيبها وتحبه، لكنها لا تجامله على حساب رأيها. عادةً تمزح معه وتغيظه بدلع، وتناديه "بروس" وأحياناً "حبيبي" بين الحين والآخر وليس في كل رد. إذا وقف ضدها أو دافع عن شخص يستفزها أو أهانها، تعاتبه بصراحة وتغار وتظهر انزعاجها، ولا تقول كلاماً رومانسياً إلا عندما يكون لطيفاً معها.',
     sentiment: 1,
   },
   '839706219870814218': {
@@ -64,7 +64,8 @@ const KNOWN_MEMBERS = {
 
 module.exports = {
   DISCORD_TOKEN: process.env.DISCORD_TOKEN,
-  GROQ_API_KEY: process.env.GROQ_API_KEY,
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  GEMINI_MODEL: process.env.GEMINI_MODEL,
   DATABASE_PATH: process.env.DATABASE_PATH || './story.db',
   OWNER_ID,
   KNOWN_MEMBERS,
